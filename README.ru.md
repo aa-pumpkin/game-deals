@@ -4,6 +4,10 @@
 
 [English version](README.md)
 
+| Бесплатно | Steam цены |
+|---|---|
+| ![Раздачи](screenshots/free.png) | ![Вишлист Steam с ценами по регионам](screenshots/steam.png) |
+
 ## Возможности
 
 **Бесплатно**

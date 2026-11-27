@@ -4,6 +4,10 @@ A small GTK4 / libadwaita desktop app for Linux that keeps track of free game gi
 
 [Русская версия](README.ru.md)
 
+| Free games | Steam prices |
+|---|---|
+| ![Free games](screenshots/free.png) | ![Steam wishlist with prices by region](screenshots/steam.png) |
+
 ## Features
 
 **Free games**
