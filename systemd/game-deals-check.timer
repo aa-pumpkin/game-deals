@@ -1,0 +1,11 @@
+[Unit]
+Description=Раздачи и цены: проверка раз в час
+
+[Timer]
+OnCalendar=hourly
+# Сразу после входа в систему (минута на подключение к сети).
+OnStartupSec=1min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

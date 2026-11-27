@@ -1,0 +1,9 @@
+[Unit]
+Description=Раздачи и цены: проверка новых раздач и скидок
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/game-deals --check
+# Уведомление ждёт клика в своём процессе, его не убиваем вместе с проверкой.
+KillMode=process

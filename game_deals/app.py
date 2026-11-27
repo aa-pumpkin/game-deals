@@ -14,7 +14,7 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import api  # noqa: E402
+from . import api, notify  # noqa: E402
 from .store import CACHE, Store  # noqa: E402
 
 APP_ID = "dev.pumpkin.GameDeals"
@@ -317,14 +317,7 @@ class FreePage(Gtk.Box):
 
     # данные
     def matching(self):
-        s = self.store
-        now = time.time()
-        stores = s.get("stores")
-        items = [i for i in self.current
-                 if (not i["end"] or i["end"] > now)
-                 and (s.get("showExtras") or i["type"] == "Game")
-                 and (s.get("showOther") or i["pc"])
-                 and api.store_key(i["store"]) in stores]
+        items = notify.free_matching(self.current, self.store)
         return sorted(items, key=lambda i: (i["end"] or float("inf"), i["title"].lower()))
 
     def count(self):
@@ -341,6 +334,9 @@ class FreePage(Gtk.Box):
             self.store.set("hidden", [h for h in self.store.get("hidden") if h in ids])
             self.store.cache["free"] = {"current": self.current, "upcoming": self.upcoming, "updatedAt": self.updated}
             self.store.save_cache()
+            fresh = notify.new_free(self.store, self.current)
+            if self.store.get("notifyFree") and fresh:
+                run_bg(lambda: notify.announce_free(fresh))   # картинки для уведомлений качаются из сети
             self.render()
             done(None)
 
@@ -659,6 +655,10 @@ class SteamPage(Gtk.Box):
             self.prices.update({str(k): v for k, v in prices.items()})
             self.updated = time.time()
             self.save()
+            sales = notify.new_sales(self.store, self.wishlist, self.prices)
+            if self.store.get("notifySales") and sales:
+                prices, rates, base = dict(self.prices), self.rates, self.store.get("base")
+                run_bg(lambda: notify.announce_sales(sales, prices, rates, base))
             self.render()
             done(None)
 
@@ -836,9 +836,15 @@ class Settings(Adw.PreferencesDialog):
         hours.set_value(self.store.get("refreshHours"))
         hours.connect("notify::value", lambda r, _p: self.store.set("refreshHours", int(r.get_value())))
         g.add(hours)
+        g.add(self._switch("notifySales", "Уведомлять о скидках",
+                           "Когда на игру из вишлиста появляется скидка или она растёт"))
 
         page = Adw.PreferencesPage(title="Раздачи", icon_name="folder-download-symbolic")
         self.add(page)
+        g = Adw.PreferencesGroup(title="Уведомления")
+        page.add(g)
+        g.add(self._switch("notifyFree", "Уведомлять о новых раздачах",
+                           "Только из выбранных магазинов. При закрытом окне проверяет таймер раз в час"))
         g = Adw.PreferencesGroup(title="Магазины")
         page.add(g)
         for key, title in (("Steam", "Steam"), ("Epic Games", "Epic Games"), ("GOG", "GOG"),
@@ -852,6 +858,11 @@ class Settings(Adw.PreferencesDialog):
             row = Adw.SwitchRow(title=title, subtitle=sub, active=self.store.get(key))
             row.connect("notify::active", lambda r, _p, k=key: (self.store.set(k, r.get_active()), win.free.render()))
             g.add(row)
+
+    def _switch(self, key, title, sub):
+        row = Adw.SwitchRow(title=title, subtitle=sub, active=self.store.get(key))
+        row.connect("notify::active", lambda r, _p: self.store.set(key, r.get_active()))
+        return row
 
     def _store_switch(self, key, title):
         row = Adw.SwitchRow(title=title, active=key in self.store.get("stores"))
@@ -1065,7 +1076,7 @@ class App(Adw.Application):
         css.load_from_string(CSS)
         Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
                                                   Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
-        # Цвета шелла DMS (matugen), чтобы окно было в общей теме.
+        # Если есть цвета DankMaterialShell (matugen), окно берёт их, чтобы быть в общей теме.
         dank = Path.home() / ".config/gtk-4.0/dank-colors.css"
         if dank.exists():
             p = Gtk.CssProvider()
