@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Game Deals
+Name[ru]=Раздачи и цены
+GenericName=Free games and Steam prices
+GenericName[ru]=Бесплатные игры и цены Steam
+Comment=Steam, Epic and GOG giveaways, Steam prices in Germany, Kazakhstan and Russia
+Comment[ru]=Раздачи Steam, Epic и GOG, цены Steam в Германии, Казахстане и России
+Exec=game-deals
+Icon=applications-games
+Terminal=false
+Categories=Game;
+Keywords=steam;epic;gog;free;games;deals;wishlist;скидки;раздачи;халява;игры;цены;вишлист;
+StartupWMClass=dev.pumpkin.GameDeals
