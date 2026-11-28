@@ -1,0 +1,164 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check
+        run: |
+          pip install requests
+          python -m compileall -q game_deals
+          python -m game_deals --version
+          python -m game_deals --help
+          python -c "from game_deals import api, notify, background, i18n; i18n.init('en'); print(api.when({'upcoming': False, 'end': 0}))"
+          bash -n install.sh
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gtk4
+            mingw-w64-ucrt-x86_64-libadwaita
+            mingw-w64-ucrt-x86_64-adwaita-icon-theme
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-python-gobject
+            mingw-w64-ucrt-x86_64-python-requests
+            mingw-w64-ucrt-x86_64-python-pip
+            mingw-w64-ucrt-x86_64-pyinstaller
+      - name: Build
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/game-deals.spec
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:GAME_DEALS_SMOKE_SHOT = "$PWD\shot-windows"
+          $p = Start-Process dist\GameDeals\GameDeals.exe -ArgumentList '--smoke' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "smoke test failed: $($p.ExitCode)" }
+          $p = Start-Process dist\GameDeals\GameDeals.exe -ArgumentList '--background','on' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "background on failed" }
+          schtasks /Query /TN 'GameDeals\Check'
+          if ($LASTEXITCODE -ne 0) { throw "task not created" }
+          $p = Start-Process dist\GameDeals\GameDeals.exe -ArgumentList '--background','off' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "background off failed" }
+          $p = Start-Process dist\GameDeals\GameDeals.exe -ArgumentList '--check' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "check failed" }
+      - name: Log
+        if: always()
+        shell: pwsh
+        run: Get-Content "$env:LOCALAPPDATA\GameDeals\Cache\game-deals.log" -ErrorAction SilentlyContinue
+      - name: Installer
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path game_deals\__init__.py -Pattern '"(.+)"').Matches[0].Groups[1].Value
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) {
+            choco install innosetup -y --no-progress
+            $env:PATH += ";${env:ProgramFiles(x86)}\Inno Setup 6"
+          }
+          iscc /DVersion=$v packaging\windows.iss
+          Compress-Archive -Path dist\GameDeals -DestinationPath "dist\GameDeals-windows-x64-portable.zip"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-windows
+          path: shot-*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: |
+            dist/*-setup.exe
+            dist/*-portable.zip
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+          - runner: macos-15-intel
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependencies
+        run: |
+          brew install gtk4 libadwaita adwaita-icon-theme pygobject3
+          # Python that Homebrew's PyGObject is built for
+          for py in $(brew --prefix)/opt/python@3.*/bin/python3.*; do
+            case "$py" in *-config) continue;; esac
+            if "$py" -c "import gi" 2>/dev/null; then echo "PY=$py" >> "$GITHUB_ENV"; break; fi
+          done
+      - name: Build
+        run: |
+          "$PY" -m venv --system-site-packages venv
+          venv/bin/pip install pyinstaller requests
+          venv/bin/pyinstaller --noconfirm --distpath dist --workpath build packaging/game-deals.spec
+      - name: Smoke test
+        run: |
+          app="dist/Game Deals.app/Contents/MacOS/GameDeals"
+          "$app" --version
+          GAME_DEALS_SMOKE_SHOT="$PWD/shot-macos-${{ matrix.arch }}" "$app" --smoke
+          "$app" --check
+          "$app" --background on
+          test -f ~/Library/LaunchAgents/dev.pumpkin.GameDeals.check.plist
+          "$app" --background off
+      - name: Disk image
+        run: |
+          mkdir -p dmg && cp -R "dist/Game Deals.app" dmg/ && ln -s /Applications dmg/Applications
+          # hdiutil on CI runners sometimes fails with "Resource busy"
+          for i in 1 2 3 4 5; do
+            hdiutil create -volname "Game Deals" -srcfolder dmg -ov -format UDZO \
+              "dist/GameDeals-macos-${{ matrix.arch }}.dmg" && break
+            [ $i = 5 ] && exit 1; sleep 10
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screenshots-macos-${{ matrix.arch }}
+          path: shot-*.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: dist/*.dmg
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          pattern: "{windows,macos-*}"
+          merge-multiple: true
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="packaging/release-notes.md"
+          gh release create "$GITHUB_REF_NAME" artifacts/* --title "Game Deals ${GITHUB_REF_NAME#v}" \
+            $( [ -f "$notes" ] && echo --notes-file "$notes" || echo --generate-notes )

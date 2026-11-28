@@ -1,9 +1,11 @@
 """Окно «Раздачи и цены»: бесплатные игры и региональные цены Steam. GTK4 + libadwaita."""
 
 import hashlib
+import os
 import sys
 import threading
 import time
+import webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -14,10 +16,13 @@ gi.require_version("Adw", "1")
 gi.require_version("Gdk", "4.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
-from . import api, notify  # noqa: E402
+from . import __version__, api, background, i18n, notify  # noqa: E402
+from .i18n import _  # noqa: E402
 from .store import CACHE, Store  # noqa: E402
 
 APP_ID = "dev.pumpkin.GameDeals"
+REPO = "https://github.com/aa-pumpkin/game-deals"
+ICONS = Path(__file__).resolve().parent / "data" / "icons"
 MAX_RECENT = 15
 esc = GLib.markup_escape_text
 
@@ -100,7 +105,7 @@ class Images:
         try:
             data = path.read_bytes()
         except OSError:
-            for _ in range(2):
+            for _attempt in range(2):
                 try:
                     r = api.session.get(url, timeout=api.TIMEOUT)
                     if r.status_code == 200 and r.content:
@@ -169,7 +174,9 @@ def open_uri(uri, fallback=None):
         Gio.AppInfo.launch_default_for_uri(uri, None)
     except GLib.Error:
         if fallback:
-            Gio.AppInfo.launch_default_for_uri(fallback, None)
+            open_uri(fallback)
+        elif uri.startswith("https://"):
+            webbrowser.open(uri)    # на Windows и macOS GIO иногда не находит браузер
 
 
 def open_steam(appid):
@@ -226,18 +233,18 @@ class GiveawayRow(Gtk.ListBoxRow):
         btns = Gtk.Box(spacing=6, valign=Gtk.Align.CENTER)
         top.append(btns)
         if claimed:
-            b = Gtk.Button(label="Вернуть", tooltip_text="Снова показывать в списке")
+            b = Gtk.Button(label=_("Вернуть"), tooltip_text=_("Снова показывать в списке"))
             b.connect("clicked", lambda *_: page.unclaim(item["id"]))
             btns.append(b)
         else:
             if not item["upcoming"]:
-                b = Gtk.Button(icon_name="object-select-symbolic", tooltip_text="Уже забрал — убрать из списка")
+                b = Gtk.Button(icon_name="object-select-symbolic", tooltip_text=_("Уже забрал — убрать из списка"))
                 b.add_css_class("flat")
                 b.add_css_class("circular")
                 b.connect("clicked", lambda *_: page.claim(item["id"]))
                 btns.append(b)
             if item["url"]:
-                b = Gtk.Button(label="Открыть" if item["upcoming"] else "Забрать")
+                b = Gtk.Button(label=_("Открыть") if item["upcoming"] else _("Забрать"))
                 b.add_css_class("pill")
                 if not item["upcoming"]:
                     b.add_css_class("claim")
@@ -289,9 +296,10 @@ class GiveawayRow(Gtk.ListBoxRow):
         if r:
             n = api._group(str(r["total"]))
             css = "success" if r["percent"] >= 70 else "warning" if r["percent"] >= 40 else "error"
-            box.append(label(f"Отзывы Steam: {r['text']} · {r['percent']}% из {n}", (css,), wrap=True))
+            box.append(label(_("Отзывы Steam: {text} · {percent}% из {total}").format(
+                text=r["text"], percent=r["percent"], total=n), (css,), wrap=True))
         if d.get("steamUrl"):
-            b = Gtk.Button(label="Страница в Steam", halign=Gtk.Align.START)
+            b = Gtk.Button(label=_("Страница в Steam"), halign=Gtk.Align.START)
             b.add_css_class("pill")
             appid = d["steamUrl"].rstrip("/").rsplit("/", 1)[-1]
             b.connect("clicked", lambda *_: open_steam(appid))
@@ -340,12 +348,12 @@ class FreePage(Gtk.Box):
             self.render()
             done(None)
 
-        run_bg(api.fetch_giveaways, ok, lambda e: done(f"Раздачи: {e}"))
+        run_bg(api.fetch_giveaways, ok, lambda e: done(_("Раздачи: {error}").format(error=e)))
 
     def claim(self, gid):
         self.store.set("hidden", self.store.get("hidden") + [gid])
         self.render()
-        self.win.toast("Убрал из списка. Вернуть можно внизу, в «Уже забрал»")
+        self.win.toast(_("Убрал из списка. Вернуть можно внизу, в «Уже забрал»"))
 
     def unclaim(self, gid):
         self.store.set("hidden", [h for h in self.store.get("hidden") if h != gid])
@@ -380,27 +388,28 @@ class FreePage(Gtk.Box):
         soon = [i for i in self.upcoming if i["start"] > now] if self.store.get("showUpcoming") else []
 
         if not self.current and not self.updated:
-            self.content.append(Adw.StatusPage(icon_name="folder-download-symbolic", title="Загружаю раздачи…"))
+            self.content.append(Adw.StatusPage(icon_name="folder-download-symbolic", title=_("Загружаю раздачи…")))
             return
 
-        self.content.append(label(f"Сейчас бесплатно · {len(avail)}", ("section-title",)))
+        self.content.append(label(_("Сейчас бесплатно · {n}").format(n=len(avail)), ("section-title",)))
         if avail:
             self.content.append(self._list(avail))
         else:
-            self.content.append(label("Новых раздач нет — всё уже забрано 🎉", ("dim-label",)))
+            self.content.append(label(_("Новых раздач нет — всё уже забрано 🎉"), ("dim-label",)))
 
         if soon:
-            self.content.append(label("Скоро в Epic Games", ("section-title",)))
+            self.content.append(label(_("Скоро в Epic Games"), ("section-title",)))
             self.content.append(self._list(soon))
 
         if claimed:
-            exp = Gtk.Expander(label=f"Уже забрал · {len(claimed)}", margin_top=8)
+            exp = Gtk.Expander(label=_("Уже забрал · {n}").format(n=len(claimed)), margin_top=8)
             exp.set_child(self._list(claimed, claimed=True))
             self.content.append(exp)
 
         if self.updated:
-            self.content.append(label("Обновлено " + time.strftime("%d.%m %H:%M", time.localtime(self.updated))
-                                      + " · данные GamerPower и Epic Games", ("dim-label", "caption"), xalign=0.5))
+            when = time.strftime("%d.%m %H:%M", time.localtime(self.updated))
+            self.content.append(label(_("Обновлено {time} · данные GamerPower и Epic Games").format(time=when),
+                                      ("dim-label", "caption"), xalign=0.5, wrap=True))
         self.win.update_badges()
 
 
@@ -437,7 +446,7 @@ class GameRow(Gtk.ListBoxRow):
         line = Gtk.Box(spacing=16)
         info.append(line)
         if prices and all(p.get("t") == "na" for p in prices.values()):
-            line.append(label("пока не продаётся", ("dim-label",)))
+            line.append(label(_("пока не продаётся"), ("dim-label",)))
         for code, _cur, _sym, flag, _t in ([] if line.get_first_child() else api.REGIONS):
             p = (prices or {}).get(code)
             l = label(f"{flag} {api.price_text(p, code)}", ("price",))
@@ -449,7 +458,8 @@ class GameRow(Gtk.ListBoxRow):
 
         if kind == "wish" and len(page.store.get("accounts")) > 1:
             names = [page.account_name(o) for o in game.get("owners", [])]
-            info.append(label("в вишлисте: " + ", ".join(n for n in names if n), ("dim-label", "caption")))
+            info.append(label(_("в вишлисте: {names}").format(names=", ".join(n for n in names if n)),
+                               ("dim-label", "caption")))
 
         self.revealer = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN)
         box.append(self.revealer)
@@ -476,9 +486,9 @@ class GameRow(Gtk.ListBoxRow):
         box.append(grid)
         for r, (code, _cur, _sym, flag, title) in enumerate(api.REGIONS):
             p = (prices or {}).get(code)
-            grid.attach(label(f"{flag}  {title}"), 0, r, 1, 1)
+            grid.attach(label(f"{flag}  {_(title)}"), 0, r, 1, 1)
             if not p or p.get("t") == "na":
-                grid.attach(label("не продаётся" if p else "…", ("dim-label",)), 1, r, 1, 1)
+                grid.attach(label(_("не продаётся") if p else "…", ("dim-label",)), 1, r, 1, 1)
                 continue
             if p and p.get("t") == "paid" and p.get("d"):
                 txt = f"<b>{esc(api.money(p['f'], code), -1)}</b>  <s>{esc(api.money(p['i'], code), -1)}</s>"
@@ -491,7 +501,7 @@ class GameRow(Gtk.ListBoxRow):
                     note = "≈ " + api.money(conv[code], base)
                 if best:
                     if code == best:
-                        note += ("  ·  " if note else "") + "дешевле всех"
+                        note += ("  ·  " if note else "") + _("дешевле всех")
                     else:
                         note += ("  ·  " if note else "") + f"+{round((conv[code] / conv[best] - 1) * 100)}%"
             nl = label(note, ("price",))
@@ -500,16 +510,16 @@ class GameRow(Gtk.ListBoxRow):
 
         end = api.discount_end(prices)
         if end:
-            box.append(label("Скидка до " + api.short_date(end), ("dim-label",)))
+            box.append(label(_("Скидка до {date}").format(date=api.short_date(end)), ("dim-label",)))
 
         btns = Gtk.Box(spacing=8)
         box.append(btns)
-        b = Gtk.Button(label="Открыть в Steam")
+        b = Gtk.Button(label=_("Открыть в Steam"))
         b.add_css_class("pill")
         b.connect("clicked", lambda *_: open_steam(game["id"]))
         btns.append(b)
         if self.kind == "recent":
-            b = Gtk.Button(label="Убрать из недавних")
+            b = Gtk.Button(label=_("Убрать из недавних"))
             b.add_css_class("pill")
             b.add_css_class("flat")
             b.connect("clicked", lambda *_: page.remove_recent(game["id"]))
@@ -536,7 +546,7 @@ class SteamPage(Gtk.Box):
         clamp = Adw.Clamp(maximum_size=900, tightening_threshold=600, child=bar)
         self.append(clamp)
 
-        self.search = Gtk.SearchEntry(placeholder_text="Найти игру в Steam…")
+        self.search = Gtk.SearchEntry(placeholder_text=_("Найти игру в Steam…"))
         self.search.connect("search-changed", self._search_changed)
         self.search.connect("stop-search", lambda *_: self.search.set_text(""))
         bar.append(self.search)
@@ -544,8 +554,8 @@ class SteamPage(Gtk.Box):
         row = Gtk.Box(spacing=8)
         bar.append(row)
         self.view = Adw.ToggleGroup()
-        self.view.add(Adw.Toggle(name="recent", label="Недавние"))
-        self.wish_toggle = Adw.Toggle(name="wish", label="Вишлист")
+        self.view.add(Adw.Toggle(name="recent", label=_("Недавние")))
+        self.wish_toggle = Adw.Toggle(name="wish", label=_("Вишлист"))
         self.view.add(self.wish_toggle)
         self.view.set_active_name(self.store.get("steamView"))
         self.view.connect("notify::active-name", self._view_changed)
@@ -553,8 +563,8 @@ class SteamPage(Gtk.Box):
 
         self.filters = Gtk.Box(spacing=8, hexpand=True, halign=Gtk.Align.END)
         row.append(self.filters)
-        self.sort = Gtk.DropDown.new_from_strings([t for _, t in api.SORTS])
-        keys = [k for k, _ in api.SORTS]
+        self.sort = Gtk.DropDown.new_from_strings([_(t) for _k, t in api.SORTS])
+        keys = [k for k, _t in api.SORTS]
         self.sort.set_selected(keys.index(self.store.get("wishSort")) if self.store.get("wishSort") in keys else 0)
         self.sort.connect("notify::selected", lambda *_: (self.store.set("wishSort", keys[self.sort.get_selected()]),
                                                           self.render()))
@@ -562,7 +572,7 @@ class SteamPage(Gtk.Box):
         self.account = Gtk.DropDown()
         self.account.connect("notify::selected", self._account_changed)
         self.filters.append(self.account)
-        self.only = Gtk.ToggleButton(label="Со скидкой", active=self.store.get("onlyDiscount"))
+        self.only = Gtk.ToggleButton(label=_("Со скидкой"), active=self.store.get("onlyDiscount"))
         self.only.connect("toggled", lambda b: (self.store.set("onlyDiscount", b.get_active()), self.render()))
         self.filters.append(self.only)
 
@@ -579,7 +589,7 @@ class SteamPage(Gtk.Box):
     def fill_accounts(self):
         accs = self.store.get("accounts")
         self._filling = True
-        self.account.set_model(Gtk.StringList.new(["Все аккаунты"] + [a["name"] for a in accs]))
+        self.account.set_model(Gtk.StringList.new([_("Все аккаунты")] + [a["name"] for a in accs]))
         cur = self.store.get("wishAccount")
         idx = next((k + 1 for k, a in enumerate(accs) if a["steamId"] == cur), 0)
         self.account.set_selected(idx)
@@ -720,7 +730,7 @@ class SteamPage(Gtk.Box):
 
         def failed(e):
             if seq == self.search_seq:
-                self.win.toast(f"Поиск: {e}")
+                self.win.toast(_("Поиск: {error}").format(error=e))
 
         run_bg(lambda: api.search(term), found, failed)
 
@@ -755,22 +765,22 @@ class SteamPage(Gtk.Box):
         view = self.view.get_active_name()
         searching = self.results is not None
         n = self.discount_count()
-        self.wish_toggle.set_label(f"Вишлист · {n} со скидкой" if n else "Вишлист")
+        self.wish_toggle.set_label(_("Вишлист · {n} со скидкой").format(n=n) if n else _("Вишлист"))
         self.filters.set_visible(view == "wish" and not searching)
         self.win.update_badges()
 
         if searching:
             if self.results:
-                self.content.append(label("Результаты поиска", ("section-title",)))
+                self.content.append(label(_("Результаты поиска"), ("section-title",)))
                 self.content.append(self._list(self.results, "search"))
             else:
-                self.content.append(label("Ничего не нашлось", ("dim-label",)))
+                self.content.append(label(_("Ничего не нашлось"), ("dim-label",)))
         elif view == "wish":
             if not self.store.get("accounts"):
-                st = Adw.StatusPage(icon_name="starred-symbolic", title="Нет аккаунтов",
-                                    description="Добавь ссылку на профиль Steam в настройках — "
-                                                "здесь появится вишлист с ценами")
-                b = Gtk.Button(label="Открыть настройки", halign=Gtk.Align.CENTER)
+                st = Adw.StatusPage(icon_name="starred-symbolic", title=_("Нет аккаунтов"),
+                                    description=_("Добавь ссылку на профиль Steam в настройках — "
+                                                  "здесь появится вишлист с ценами"))
+                b = Gtk.Button(label=_("Открыть настройки"), halign=Gtk.Align.CENTER)
                 b.add_css_class("pill")
                 b.add_css_class("suggested-action")
                 b.connect("clicked", lambda *_: self.win.show_settings())
@@ -781,26 +791,26 @@ class SteamPage(Gtk.Box):
                 if lst:
                     self.content.append(self._list(lst, "wish"))
                 elif self.wishlist:
-                    self.content.append(label("Под фильтр ничего не попало", ("dim-label",)))
+                    self.content.append(label(_("Под фильтр ничего не попало"), ("dim-label",)))
                 else:
-                    self.content.append(label("Вишлист пуст или скрыт настройками приватности Steam",
+                    self.content.append(label(_("Вишлист пуст или скрыт настройками приватности Steam"),
                                               ("dim-label",), wrap=True))
         else:
             if self.recent:
                 self.content.append(self._list(self.recent, "recent"))
             else:
                 self.content.append(Adw.StatusPage(
-                    icon_name="system-search-symbolic", title="Найди игру",
-                    description="Введи название сверху — увидишь цены в Германии, Казахстане и России. "
-                                "Открытые игры остаются здесь"))
+                    icon_name="system-search-symbolic", title=_("Найди игру"),
+                    description=_("Введи название сверху — увидишь цены в Германии, Казахстане и России. "
+                                  "Открытые игры остаются здесь")))
 
         foot = []
         if self.rates:
             d = str(self.rates.get("date", ""))
             d = ".".join(reversed(d.split("-"))) if d.count("-") == 2 else d
-            foot.append(api.rate_text(self.rates, self.store.get("base")) + f"  ·  курс ЦБ на {d}")
+            foot.append(api.rate_text(self.rates, self.store.get("base")) + "  ·  " + _("курс ЦБ на {date}").format(date=d))
         if self.updated:
-            foot.append("Обновлено " + time.strftime("%d.%m %H:%M", time.localtime(self.updated)))
+            foot.append(_("Обновлено {time}").format(time=time.strftime("%d.%m %H:%M", time.localtime(self.updated))))
         if foot:
             self.content.append(label("\n".join(foot), ("dim-label", "caption"), xalign=0.5, wrap=True))
 
@@ -809,55 +819,87 @@ class SteamPage(Gtk.Box):
 
 class Settings(Adw.PreferencesDialog):
     def __init__(self, win):
-        super().__init__(title="Настройки", search_enabled=False)
+        super().__init__(title=_("Настройки"), search_enabled=False)
         self.win, self.store = win, win.store
 
+        # --- общие ---
+        page = Adw.PreferencesPage(title=_("Общие"), icon_name="emblem-system-symbolic")
+        self.add(page)
+        g = Adw.PreferencesGroup()
+        page.add(g)
+        langs = ["auto", "ru", "en"]
+        lang = Adw.ComboRow(title=_("Язык"), subtitle=_("Применится после перезапуска"),
+                            model=Gtk.StringList.new([_("Как в системе"), "Русский", "English"]))
+        lang.set_selected(langs.index(self.store.get("lang")) if self.store.get("lang") in langs else 0)
+        lang.connect("notify::selected", lambda r, _p: self.store.set("lang", langs[r.get_selected()]))
+        g.add(lang)
+
+        g = Adw.PreferencesGroup(title=_("Уведомления"))
+        page.add(g)
+        g.add(self._switch("notifyFree", _("Уведомлять о новых раздачах"), _("Только из выбранных магазинов")))
+        g.add(self._switch("notifySales", _("Уведомлять о скидках"),
+                           _("Когда на игру из вишлиста появляется скидка или она растёт")))
+        if background.supported():
+            self.bg = Adw.SwitchRow(title=_("Проверять в фоне"),
+                                    subtitle=_("Когда окно закрыто: раз в час и при входе в систему"),
+                                    active=background.enabled())
+            self.bg.connect("notify::active", self._background_changed)
+            g.add(self.bg)
+
+        # --- Steam ---
         page = Adw.PreferencesPage(title="Steam", icon_name="applications-games-symbolic")
         self.add(page)
-        self.accs = Adw.PreferencesGroup(title="Аккаунты для вишлиста",
-                                         description="Вишлисты объединяются. Профиль и вишлист должны быть открытыми")
+        self.accs = Adw.PreferencesGroup(title=_("Аккаунты для вишлиста"),
+                                         description=_("Вишлисты объединяются. Профиль и вишлист должны быть открытыми"))
         page.add(self.accs)
         self.acc_rows = []
-        self.entry = Adw.EntryRow(title="Ссылка на профиль, steamid или имя", show_apply_button=True)
+        self.entry = Adw.EntryRow(title=_("Ссылка на профиль, steamid или имя"), show_apply_button=True)
         self.entry.connect("apply", self._add_account)
         self.fill_accounts()
 
-        g = Adw.PreferencesGroup(title="Цены")
+        g = Adw.PreferencesGroup(title=_("Цены"))
         page.add(g)
-        self.base = Adw.ComboRow(title="Основная валюта", subtitle="В ней сравниваются регионы, по курсу ЦБ",
-                                 model=Gtk.StringList.new(["€ евро", "₸ тенге", "₽ рубли"]))
+        self.base = Adw.ComboRow(title=_("Основная валюта"), subtitle=_("В ней сравниваются регионы, по курсу ЦБ"),
+                                 model=Gtk.StringList.new([_("€ евро"), _("₸ тенге"), _("₽ рубли")]))
         codes = [r[0] for r in api.REGIONS]
         self.base.set_selected(codes.index(self.store.get("base")))
         self.base.connect("notify::selected", lambda r, _p: (self.store.set("base", codes[r.get_selected()]),
                                                              win.steam.render()))
         g.add(self.base)
         hours = Adw.SpinRow.new_with_range(1, 24, 1)
-        hours.set_title("Обновлять цены каждые, ч")
+        hours.set_title(_("Обновлять цены каждые, ч"))
         hours.set_value(self.store.get("refreshHours"))
         hours.connect("notify::value", lambda r, _p: self.store.set("refreshHours", int(r.get_value())))
         g.add(hours)
-        g.add(self._switch("notifySales", "Уведомлять о скидках",
-                           "Когда на игру из вишлиста появляется скидка или она растёт"))
 
-        page = Adw.PreferencesPage(title="Раздачи", icon_name="folder-download-symbolic")
+        # --- раздачи ---
+        page = Adw.PreferencesPage(title=_("Раздачи"), icon_name="folder-download-symbolic")
         self.add(page)
-        g = Adw.PreferencesGroup(title="Уведомления")
-        page.add(g)
-        g.add(self._switch("notifyFree", "Уведомлять о новых раздачах",
-                           "Только из выбранных магазинов. При закрытом окне проверяет таймер раз в час"))
-        g = Adw.PreferencesGroup(title="Магазины")
+        g = Adw.PreferencesGroup(title=_("Магазины"))
         page.add(g)
         for key, title in (("Steam", "Steam"), ("Epic Games", "Epic Games"), ("GOG", "GOG"),
-                           ("other", "Другие (itch.io, IndieGala и т. д.)")):
+                           ("other", _("Другие (itch.io, IndieGala и т. д.)"))):
             g.add(self._store_switch(key, title))
-        g = Adw.PreferencesGroup(title="Что показывать")
+        g = Adw.PreferencesGroup(title=_("Что показывать"))
         page.add(g)
-        for key, title, sub in (("showExtras", "DLC, бета-тесты и предметы", "Иначе только полные игры"),
-                                ("showOther", "Мобильные и консольные", "Иначе только для ПК"),
-                                ("showUpcoming", "Скоро в Epic Games", "Будущие бесплатные игры Epic")):
+        for key, title, sub in (("showExtras", _("DLC, бета-тесты и предметы"), _("Иначе только полные игры")),
+                                ("showOther", _("Мобильные и консольные"), _("Иначе только для ПК")),
+                                ("showUpcoming", _("Скоро в Epic Games"), _("Будущие бесплатные игры Epic"))):
             row = Adw.SwitchRow(title=title, subtitle=sub, active=self.store.get(key))
             row.connect("notify::active", lambda r, _p, k=key: (self.store.set(k, r.get_active()), win.free.render()))
             g.add(row)
+
+    def _background_changed(self, row, _p):
+        on = row.get_active()
+        if on == background.enabled():
+            return
+
+        def fail(e):
+            row.set_active(background.enabled())
+            self.add_toast(Adw.Toast(title=_("Не удалось настроить фоновую проверку: {error}").format(error=e),
+                                     timeout=6))
+
+        run_bg(lambda: background.set_enabled(on), None, fail)
 
     def _switch(self, key, title, sub):
         row = Adw.SwitchRow(title=title, subtitle=sub, active=self.store.get(key))
@@ -896,7 +938,7 @@ class Settings(Adw.PreferencesDialog):
                 self.win.images.set(pic, a["avatar"])
                 apply()
                 row._pic = pic
-            b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text="Удалить")
+            b = Gtk.Button(icon_name="user-trash-symbolic", valign=Gtk.Align.CENTER, tooltip_text=_("Удалить"))
             b.add_css_class("flat")
             b.connect("clicked", lambda *_x, sid=a["steamId"]: self._remove(sid))
             row.add_suffix(b)
@@ -920,7 +962,7 @@ class Settings(Adw.PreferencesDialog):
             entry.set_sensitive(True)
             accs = self.store.get("accounts")
             if any(a["steamId"] == acc["steamId"] for a in accs):
-                self.add_toast(Adw.Toast(title="Этот аккаунт уже добавлен"))
+                self.add_toast(Adw.Toast(title=_("Этот аккаунт уже добавлен")))
                 return
             self.store.set("accounts", accs + [acc])
             entry.set_text("")
@@ -938,7 +980,7 @@ class Settings(Adw.PreferencesDialog):
 
 class Window(Adw.ApplicationWindow):
     def __init__(self, app):
-        super().__init__(application=app, title="Раздачи и цены")
+        super().__init__(application=app, title=_("Раздачи и цены"), icon_name=APP_ID)
         self.store = app.store
         self.images = app.images
         self.set_default_size(self.store.get("width"), self.store.get("height"))
@@ -958,19 +1000,21 @@ class Window(Adw.ApplicationWindow):
         switcher = Adw.ViewSwitcher(stack=self.stack, policy=Adw.ViewSwitcherPolicy.WIDE)
         header.set_title_widget(switcher)
 
-        self.refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text="Обновить (Ctrl+R)")
+        self.refresh_btn = Gtk.Button(icon_name="view-refresh-symbolic", tooltip_text=_("Обновить (Ctrl+R)"))
         self.refresh_btn.connect("clicked", lambda *_: self.refresh())
         self.spinner = Adw.Spinner(visible=False)
         header.pack_start(self.refresh_btn)
         header.pack_start(self.spinner)
-        sb = Gtk.Button(icon_name="emblem-system-symbolic", tooltip_text="Настройки")
-        sb.connect("clicked", lambda *_: self.show_settings())
-        header.pack_end(sb)
+        menu = Gio.Menu()
+        menu.append(_("Настройки"), "win.settings")
+        menu.append(_("О программе"), "win.about")
+        header.pack_end(Gtk.MenuButton(icon_name="open-menu-symbolic", menu_model=menu, tooltip_text=_("Меню"),
+                                       primary=True))
 
         self.free = FreePage(self)
         self.steam = SteamPage(self)
-        self.p_free = self.stack.add_titled_with_icon(self.free, "free", "Бесплатно", "folder-download-symbolic")
-        self.p_steam = self.stack.add_titled_with_icon(self.steam, "steam", "Steam цены", "applications-games-symbolic")
+        self.p_free = self.stack.add_titled_with_icon(self.free, "free", _("Бесплатно"), "folder-download-symbolic")
+        self.p_steam = self.stack.add_titled_with_icon(self.steam, "steam", _("Steam цены"), "applications-games-symbolic")
         self.stack.set_visible_child_name(self.store.get("tab"))
         self.stack.connect("notify::visible-child-name",
                            lambda *_: self.store.set("tab", self.stack.get_visible_child_name()))
@@ -980,6 +1024,8 @@ class Window(Adw.ApplicationWindow):
         self._add_action("refresh", lambda *_: self.refresh(), ["<Ctrl>r", "F5"])
         self._add_action("search", self._focus_search, ["<Ctrl>f"])
         self._add_action("close", lambda *_: self.close(), ["<Ctrl>w", "<Ctrl>q"])
+        self._add_action("settings", lambda *_: self.show_settings(), ["<Ctrl>comma"])
+        self._add_action("about", lambda *_: self.show_about(), [])
 
         GLib.timeout_add_seconds(5 * 60, self._tick)
         GLib.idle_add(self._startup_refresh)
@@ -1013,6 +1059,13 @@ class Window(Adw.ApplicationWindow):
 
     def show_settings(self):
         Settings(self).present(self)
+
+    def show_about(self):
+        Adw.AboutDialog(
+            application_name=_("Раздачи и цены"), application_icon=APP_ID, version=__version__,
+            developer_name="pumpkin_aa", website=REPO, issue_url=REPO + "/issues",
+            license_type=Gtk.License.MIT_X11, comments=_("Бесплатные раздачи игр и цены Steam по регионам"),
+        ).present(self)
 
     def accounts_changed(self):
         self.steam.fill_accounts()
@@ -1057,38 +1110,71 @@ class Window(Adw.ApplicationWindow):
                 self.refresh_btn.set_visible(True)
                 self.spinner.set_visible(False)
                 if self.errors and not quiet:
-                    self.toast("Не удалось обновить: " + "; ".join(self.errors))
+                    self.toast(_("Не удалось обновить: {errors}").format(errors="; ".join(self.errors)))
 
         for p in jobs:
             p.refresh(done)
 
 
 class App(Adw.Application):
-    def __init__(self):
+    def __init__(self, smoke=False):
         super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
         self.win = None
+        self.smoke = smoke
+        self.smoke_ok = False
 
     def do_startup(self):
         Adw.Application.do_startup(self)
         self.store = Store()
+        i18n.init(self.store.get("lang"))
         self.images = Images()
+        display = Gdk.Display.get_default()
+        Gtk.IconTheme.get_for_display(display).add_search_path(str(ICONS))
+        Gtk.Window.set_default_icon_name(APP_ID)
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
-        Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), css,
-                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        Gtk.StyleContext.add_provider_for_display(display, css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         # Если есть цвета DankMaterialShell (matugen), окно берёт их, чтобы быть в общей теме.
         dank = Path.home() / ".config/gtk-4.0/dank-colors.css"
         if dank.exists():
             p = Gtk.CssProvider()
             p.load_from_path(str(dank))
-            Gtk.StyleContext.add_provider_for_display(Gdk.Display.get_default(), p,
-                                                      Gtk.STYLE_PROVIDER_PRIORITY_USER)
+            Gtk.StyleContext.add_provider_for_display(display, p, Gtk.STYLE_PROVIDER_PRIORITY_USER)
+        if not self.smoke:
+            background.hold_window_lock()
 
     def do_activate(self):
         if not self.win:
             self.win = Window(self)
         self.win.present()
+        if self.smoke:
+            GLib.timeout_add_seconds(8, self._smoke_done)
+
+    def _smoke_done(self):
+        """Проверка сборки: окно открылось, вкладки и настройки строятся без ошибок."""
+        self.smoke_ok = self.win.get_mapped()
+        shot = os.environ.get("GAME_DEALS_SMOKE_SHOT")     # снимок окна для проверки сборки в CI
+        if shot:
+            for name in ("free", "steam"):
+                self.win.stack.set_visible_child_name(name)
+                while GLib.MainContext.default().iteration(False):
+                    pass
+                snap = Gtk.Snapshot()
+                Gtk.WidgetPaintable.new(self.win).snapshot(snap, self.win.get_width(), self.win.get_height())
+                node = snap.to_node()
+                if node:        # снимок не обязателен: без него проверка всё равно считается
+                    self.win.get_renderer().render_texture(node, None).save_to_png(f"{shot}-{name}.png")
+        self.win.stack.set_visible_child_name("steam")
+        Settings(self.win)
+        print("smoke:", "ok" if self.smoke_ok else "window not shown", flush=True)
+        self.quit()
+        return False
 
 
-def main():
-    return App().run(sys.argv)
+def main(smoke=False):
+    app = App(smoke)
+    if smoke:
+        sys.excepthook = lambda *a: (sys.__excepthook__(*a), os._exit(1))
+        code = app.run([sys.argv[0]])
+        return code or (0 if app.smoke_ok else 1)
+    return app.run([sys.argv[0]])

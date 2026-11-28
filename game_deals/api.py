@@ -12,9 +12,20 @@ from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
+from . import i18n
+from .i18n import _
+
 TIMEOUT = 20
 session = requests.Session()
-session.headers.update({"Accept-Language": "ru", "User-Agent": "game-deals/1.0"})
+session.headers.update({"User-Agent": "game-deals"})
+
+
+def steam_lang():
+    return "russian" if i18n.LANG == "ru" else "english"
+
+
+def epic_locale():
+    return "ru" if i18n.LANG == "ru" else "en-US"
 
 # code, валюта, символ, флаг, название
 REGIONS = [
@@ -55,7 +66,7 @@ def get_json(url, ok=(200,)):
 
 def search(term):
     q = urllib.parse.quote(term)
-    js = get_json(f"https://store.steampowered.com/api/storesearch/?term={q}&cc=de&l=russian")
+    js = get_json(f"https://store.steampowered.com/api/storesearch/?term={q}&cc=de&l={steam_lang()}")
     return [
         {"id": int(it["id"]), "name": it.get("name", ""), "image": safe_url(it.get("tiny_image"))}
         for it in js.get("items", [])
@@ -89,7 +100,7 @@ def _parse_item(o):
 def _items(ids, cc):
     inp = {
         "ids": [{"appid": i} for i in ids],
-        "context": {"language": "russian", "country_code": cc},
+        "context": {"language": steam_lang(), "country_code": cc},
         "data_request": {"include_assets": True},
     }
     q = urllib.parse.quote(json.dumps(inp))
@@ -137,8 +148,8 @@ def resolve_profile(text):
     m = re.search(r"<steamID64>(\d+)</steamID64>", xml)
     if not m:
         if re.search(r"<error>[\s\S]*try again", xml, re.I):
-            raise RuntimeError("Steam сейчас не отдаёт профиль — попробуй чуть позже")
-        raise RuntimeError("Не нашёл такой профиль")
+            raise RuntimeError(_("Steam сейчас не отдаёт профиль — попробуй чуть позже"))
+        raise RuntimeError(_("Не нашёл такой профиль"))
     name = re.search(r"<steamID><!\[CDATA\[([\s\S]*?)\]\]></steamID>", xml)
     avatar = re.search(r"<avatarMedium><!\[CDATA\[([\s\S]*?)\]\]></avatarMedium>", xml)
     return {
@@ -236,7 +247,7 @@ def price_text(price, code):
     if price.get("t") == "paid":
         return money(price["f"], code)
     if price.get("t") == "free":
-        return "бесплатно"
+        return _("бесплатно")
     return "—"
 
 
@@ -363,7 +374,7 @@ def _epic_image(images):
 
 def epic_upcoming():
     js = get_json("https://store-site-backend-static.ak.epicgames.com/freeGamesPromotions"
-                  "?locale=ru&country=DE&allowCountries=DE")
+                  f"?locale={epic_locale()}&country=DE&allowCountries=DE")
     out = []
     for e in js["data"]["Catalog"]["searchStore"].get("elements") or []:
         for grp in ((e.get("promotions") or {}).get("upcomingPromotionalOffers") or []):
@@ -386,8 +397,8 @@ def epic_upcoming():
                     "pc": True,
                     "end": _parse_iso(o.get("endDate")),
                     "start": _parse_iso(o.get("startDate")),
-                    "url": f"https://store.epicgames.com/ru/p/{slug}" if slug
-                    else "https://store.epicgames.com/ru/free-games",
+                    "url": f"https://store.epicgames.com/{epic_locale()}/p/{slug}" if slug
+                    else f"https://store.epicgames.com/{epic_locale()}/free-games",
                     "description": e.get("description") or "",
                     "upcoming": True,
                 })
@@ -429,14 +440,14 @@ def _find_steam_app(title):
 
 def _steam_details(appid):
     appid = int(appid)
-    d = get_json(f"https://store.steampowered.com/api/appdetails?appids={appid}&l=russian&cc=de")
+    d = get_json(f"https://store.steampowered.com/api/appdetails?appids={appid}&l={steam_lang()}&cc=de")
     entry = d.get(str(appid))
     if not entry or not entry.get("success"):
         return None
     data = entry["data"]
     try:
         q = get_json(f"https://store.steampowered.com/appreviews/{appid}?json=1&language=all"
-                     "&purchase_type=all&num_per_page=0&l=russian").get("query_summary")
+                     f"&purchase_type=all&num_per_page=0&l={steam_lang()}").get("query_summary")
     except Exception:
         q = None
     reviews = None
@@ -478,29 +489,32 @@ def giveaway_details(item):
 # ---------------- даты ----------------
 
 MONTHS = ["янв", "фев", "мар", "апр", "мая", "июн", "июл", "авг", "сен", "окт", "ноя", "дек"]
+MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
 def short_date(ts):
     t = time.localtime(ts)
-    return f"{t.tm_mday} {MONTHS[t.tm_mon - 1]}"
+    if i18n.LANG == "ru":
+        return f"{t.tm_mday} {MONTHS[t.tm_mon - 1]}"
+    return f"{MONTHS_EN[t.tm_mon - 1]} {t.tm_mday}"
 
 
 def when(item, now=None):
     now = now or time.time()
     if item.get("upcoming"):
-        return "с " + short_date(item["start"])
+        return _("с {date}").format(date=short_date(item["start"]))
     if not item.get("end"):
-        return "без срока"
+        return _("без срока")
     hours = (item["end"] - now) / 3600
     if hours <= 0:
-        return "заканчивается"
+        return _("заканчивается")
     if hours < 24:
-        return f"ещё {max(1, int(hours))} ч"
+        return _("ещё {n} ч").format(n=max(1, int(hours)))
     if hours < 72:
         d = int(hours // 24)
-        return f"ещё {d} {'день' if d == 1 else 'дня'}"
-    return "до " + short_date(item["end"])
+        return _("ещё 1 день") if d == 1 else _("ещё {n} дня").format(n=d)
+    return _("до {date}").format(date=short_date(item["end"]))
 
 
 def type_title(t):
-    return {"DLC": "DLC", "Early Access": "ранний доступ", "Other": "другое"}.get(t, "")
+    return {"DLC": "DLC", "Early Access": _("ранний доступ"), "Other": _("другое")}.get(t, "")

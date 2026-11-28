@@ -1,12 +1,12 @@
 # Game Deals
 
-A small GTK4 / libadwaita desktop app for Linux that keeps track of free game giveaways and Steam prices in several regions. The interface is in Russian.
+A desktop app that keeps track of free game giveaways on Steam, Epic Games Store and GOG, compares Steam prices across regions and notifies you when something new shows up. Runs on Windows, macOS and Linux; the interface is in English and Russian.
 
 [Русская версия](README.ru.md)
 
 | Free games | Steam prices |
 |---|---|
-| ![Free games](screenshots/free.png) | ![Steam wishlist with prices by region](screenshots/steam.png) |
+| ![Free games](screenshots/free-en.png) | ![Steam wishlist with prices by region](screenshots/steam-en.png) |
 
 ## Features
 
@@ -17,63 +17,98 @@ A small GTK4 / libadwaita desktop app for Linux that keeps track of free game gi
 - Mark a game as claimed to hide it from the list
 
 **Steam prices**
-- Search Steam and compare prices in Germany (€), Kazakhstan (₸) and Russia (₽), converted at the Central Bank of Russia rate
+- Search Steam and compare prices in Germany (€), Kazakhstan (₸) and Russia (₽), converted at the Bank of Russia rate
 - The cheapest region is highlighted
-- Combined wishlist of several Steam accounts, with sorting and a "discounted only" filter
+- Combined wishlist of several Steam accounts, with sorting and an "on sale" filter
 
 **Notifications**
-- A new giveaway in the selected stores
-- A game from the wishlist goes on sale, or its discount gets bigger
-- Clicking a notification opens the game page
-- While the window is closed, a systemd user timer checks once an hour and right after login
+- A new giveaway in the stores you picked
+- A game from your wishlist goes on sale, or its discount gets bigger
+- With the window closed, a background check runs hourly and at login (can be turned off in Settings)
 
-Shortcuts: Ctrl+R refresh, Ctrl+F search, Ctrl+W close.
+## Download
 
-## Requirements
+| System | File |
+|---|---|
+| Windows 10/11 | [GameDeals-windows-x64-setup.exe](https://github.com/aa-pumpkin/game-deals/releases/latest/download/GameDeals-windows-x64-setup.exe) · [portable zip](https://github.com/aa-pumpkin/game-deals/releases/latest/download/GameDeals-windows-x64-portable.zip) |
+| macOS 12+, Apple Silicon | [GameDeals-macos-arm64.dmg](https://github.com/aa-pumpkin/game-deals/releases/latest/download/GameDeals-macos-arm64.dmg) |
+| macOS 12+, Intel | [GameDeals-macos-x86_64.dmg](https://github.com/aa-pumpkin/game-deals/releases/latest/download/GameDeals-macos-x86_64.dmg) |
+| Linux | from source, see below |
 
-Python 3.10+, GTK 4.12+, libadwaita 1.7+, PyGObject, requests, libnotify (`notify-send`).
+All versions: [Releases](https://github.com/aa-pumpkin/game-deals/releases).
+
+### Windows
+
+Run the installer. It doesn't need administrator rights and installs for the current user only.
+
+The app isn't signed, so Windows SmartScreen may show "Windows protected your PC". Click **More info → Run anyway**.
+
+The portable zip works without installing: unpack it and run `GameDeals.exe`. Notifications then come from "Windows PowerShell" rather than "Game Deals".
+
+### macOS
+
+Open the `.dmg` and drag **Game Deals** to **Applications**.
+
+The app isn't signed with an Apple developer certificate, so on first launch macOS says it can't verify the developer. Open **System Settings → Privacy & Security**, scroll down and click **Open Anyway**. Or run this once in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Game Deals.app"
+```
+
+To turn on the background check, open Settings → General → Check in the background. For notifications you can click to open the game page, install [terminal-notifier](https://github.com/julienXX/terminal-notifier) (`brew install terminal-notifier`); without it, notifications still show up but clicking them does nothing.
+
+### Linux
+
+Needs Python 3.10+, GTK 4.12+, libadwaita 1.7+, PyGObject, requests and libnotify:
 
 ```sh
 # Arch Linux
 sudo pacman -S python-gobject gtk4 libadwaita python-requests libnotify
-# Fedora
+# Fedora 42+
 sudo dnf install python3-gobject gtk4 libadwaita python3-requests libnotify
 # Debian 13 / Ubuntu 25.04+
 sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 python3-requests libnotify-bin
 ```
 
-## Install
-
 ```sh
 git clone https://github.com/aa-pumpkin/game-deals.git
 cd game-deals
-./install.sh            # launcher, menu entry and hourly check timer
-./install.sh --no-timer # the same without background notifications
+./install.sh                  # launcher, menu entry, icon and the background check (systemd user timer)
+./install.sh --no-background  # the same without the background check
 ./install.sh --uninstall
 ```
 
-The app runs from the cloned folder, so `git pull` is enough to update. Without installing: `python3 -m game_deals`.
+The app runs from the cloned folder, so `git pull` is enough to update. To run it without installing: `python3 -m game_deals`.
 
-To use the wishlist, add your Steam profile link in Settings; the profile and wishlist must be public.
+## Usage
 
-## Files
+- To use the wishlist, add your Steam profile link in Settings → Steam. The profile and the wishlist must be public.
+- Shortcuts: Ctrl+R refresh, Ctrl+F search, Ctrl+, settings, Ctrl+W close.
+- Command line: `game-deals --check` runs one check and notifies; `game-deals --background on|off|status` controls the background check; `game-deals --version`.
 
-- Settings: `~/.config/game-deals/settings.json`
-- Cache, images, notification history: `~/.cache/game-deals/`
-- Background check: `game-deals --check` (`systemd/game-deals-check.{service,timer}`)
+Settings and cache are stored in:
 
-If [DankMaterialShell](https://github.com/AvengeMedia/DankMaterialShell) colors are present (`~/.config/gtk-4.0/dank-colors.css`), the window uses them.
+| System | Settings | Cache |
+|---|---|---|
+| Windows | `%APPDATA%\GameDeals` | `%LOCALAPPDATA%\GameDeals\Cache` |
+| macOS | `~/Library/Application Support/GameDeals` | `~/Library/Caches/GameDeals` |
+| Linux | `~/.config/game-deals` | `~/.cache/game-deals` |
 
-## Code
+## Building
 
-- `game_deals/api.py` — network: Steam store and wishlists, CBR exchange rates, GamerPower and Epic giveaways
-- `game_deals/notify.py` — notifications and the background check
-- `game_deals/store.py` — settings and cache
-- `game_deals/app.py` — the window
+The Windows and macOS builds are made by [GitHub Actions](.github/workflows/build.yml) with PyInstaller (`packaging/game-deals.spec`): on Windows under MSYS2 with an Inno Setup installer, on macOS with Homebrew GTK. Pushing a `v*` tag publishes a release.
+
+Code layout:
+
+- `game_deals/api.py`: network (Steam store and wishlists, Bank of Russia rates, GamerPower and Epic giveaways)
+- `game_deals/notify.py`: notifications and the background check
+- `game_deals/background.py`: scheduling the check (systemd, Task Scheduler, launchd)
+- `game_deals/app.py`: the window
+- `game_deals/i18n.py`: English translation
 
 ## Data sources
 
-[GamerPower](https://www.gamerpower.com/) API, Epic Games Store, Steam Store API, [Central Bank of Russia](https://www.cbr.ru/) exchange rates. This is an unofficial project, not affiliated with Valve, Epic Games, GOG or GamerPower.
+[GamerPower](https://www.gamerpower.com/) API, Epic Games Store, Steam Store API, [Bank of Russia](https://www.cbr.ru/) exchange rates. This is an unofficial project, not affiliated with Valve, Epic Games, GOG or GamerPower.
 
 ## License
 

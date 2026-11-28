@@ -1,24 +1,27 @@
 """Уведомления о новых раздачах и скидках из вишлиста.
 
-Что уже показано, хранится в ~/.cache/game-deals/notified.json, чтобы не повторяться
-между окном и фоновой проверкой (`game-deals --check`, systemd-таймер).
+Что уже показано, хранится в notified.json в папке кэша, чтобы не повторяться
+между окном и фоновой проверкой (`game-deals --check`, см. background.py).
 При первом запуске текущее состояние запоминается молча, без потока уведомлений.
+Linux — notify-send, Windows — всплывающее уведомление через PowerShell, macOS — osascript.
 """
 
+import base64
 import hashlib
 import os
+import shutil
 import subprocess
 import sys
 import time
-from pathlib import Path
 
-from . import api
+import requests
+
+from . import api, background, i18n
+from .i18n import _
 from .store import CACHE, Store, read_json, write_json
 
 APP_ID = "dev.pumpkin.GameDeals"
-APP_NAME = "Раздачи и цены"
 STATE_FILE = CACHE / "notified.json"
-ROOT = Path(__file__).resolve().parent.parent    # отсюда запускается окно по клику
 MAX_SINGLE = 4          # больше — одно общее уведомление
 
 
@@ -82,10 +85,10 @@ def new_sales(store, wishlist, prices):
 # ---------------- отправка ----------------
 
 def _icon(url):
-    """Путь к картинке из общего кэша окна (качает, если её ещё нет)."""
+    """Путь к картинке из общего кэша окна (качает, если её ещё нет), или ""."""
     url = api.safe_url(url)
     if not url:
-        return "applications-games"
+        return ""
     d = CACHE / "img"
     path = d / hashlib.sha1(url.encode()).hexdigest()
     if not path.exists():
@@ -95,23 +98,103 @@ def _icon(url):
                 d.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(r.content)
         except Exception:
-            return "applications-games"
-    return str(path) if path.exists() else "applications-games"
+            return ""
+    if not path.exists():
+        return ""
+    if sys.platform == "win32":
+        # Windows узнаёт картинку по расширению.
+        head = path.read_bytes()[:4]
+        ext = ".png" if head.startswith(b"\x89PNG") else ".jpg" if head.startswith(b"\xff\xd8") else ""
+        if not ext:
+            return ""
+        named = path.with_name(path.name + ext)
+        if not named.exists():
+            shutil.copyfile(path, named)
+        return str(named)
+    return str(path)
+
+
+def _detached(args, env=None):
+    kw = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL,
+          "env": dict(os.environ, **(env or {}))}
+    if sys.platform == "win32":
+        kw["creationflags"] = subprocess.CREATE_NO_WINDOW | subprocess.DETACHED_PROCESS
+    else:
+        kw["start_new_session"] = True
+    try:
+        subprocess.Popen(args, **kw)
+    except OSError as e:
+        print("game-deals: notification:", e, file=sys.stderr)
+
+
+def _send_linux(title, body, url, image):
+    cmd = ["notify-send", "-a", _("Раздачи и цены"), "-i", _icon(image) or "applications-games",
+           "-h", f"string:desktop-entry:{APP_ID}", "-A", "default=" + _("Открыть"), "--", title, body]
+    # Ждём клика в отдельном процессе, чтобы не держать окно или проверку.
+    script = 'a=$("$@"); [ "$a" = default ] && exec xdg-open "$GD_URL"' if url else '"$@" >/dev/null'
+    _detached(["sh", "-c", script, "sh", *cmd], {"GD_URL": url})
+
+
+WIN_TOAST = r"""
+$ErrorActionPreference = 'Stop'
+[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] > $null
+[Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] > $null
+$x = New-Object Windows.Data.Xml.Dom.XmlDocument
+$x.LoadXml('<toast><visual><binding template="ToastGeneric"><text/><text/></binding></visual></toast>')
+$t = $x.GetElementsByTagName('text')
+$t.Item(0).AppendChild($x.CreateTextNode($env:GD_TITLE)) > $null
+$t.Item(1).AppendChild($x.CreateTextNode($env:GD_BODY)) > $null
+if ($env:GD_URL) {
+  $x.DocumentElement.SetAttribute('activationType', 'protocol')
+  $x.DocumentElement.SetAttribute('launch', $env:GD_URL)
+}
+if ($env:GD_IMG) {
+  $i = $x.CreateElement('image')
+  $i.SetAttribute('placement', 'appLogoOverride')
+  $i.SetAttribute('src', $env:GD_IMG)
+  $x.GetElementsByTagName('binding').Item(0).AppendChild($i) > $null
+}
+$n = New-Object Windows.UI.Notifications.ToastNotification $x
+[Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($env:GD_AUMID).Show($n)
+"""
+# Без ярлыка установщика Windows не покажет уведомление от имени программы — тогда от PowerShell.
+PS_AUMID = r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe"
+
+
+def _send_windows(title, body, url, image):
+    programs = os.path.join(os.environ.get("APPDATA", ""), r"Microsoft\Windows\Start Menu\Programs")
+    aumid = APP_ID if os.path.exists(os.path.join(programs, "Game Deals.lnk")) else PS_AUMID
+    enc = base64.b64encode(WIN_TOAST.encode("utf-16-le")).decode()
+    _detached(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+               "-EncodedCommand", enc],
+              {"GD_TITLE": title, "GD_BODY": body, "GD_URL": url, "GD_IMG": _icon(image), "GD_AUMID": aumid})
+
+
+def _send_mac(title, body, url, image):
+    tn = shutil.which("terminal-notifier")
+    if tn:      # умеет открывать ссылку по клику
+        args = [tn, "-title", _("Раздачи и цены"), "-subtitle", title, "-message", body, "-group", url or title]
+        if url:
+            args += ["-open", url]
+        _detached(args)
+        return
+    script = "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+    _detached(["osascript", "-e", script, title, body])
 
 
 def send(title, body, url="", image=""):
-    """Уведомление через notify-send; клик по нему открывает ссылку (или окно программы)."""
-    cmd = ["notify-send", "-a", APP_NAME, "-i", _icon(image),
-           "-h", f"string:desktop-entry:{APP_ID}", "-A", "default=Открыть", "--", title, body]
-    env = dict(os.environ, GD_URL=api.safe_url(url), GD_PY=sys.executable)
-    # Ждём клика в отдельном процессе, чтобы не держать окно или проверку.
-    script = 'a=$("$@"); [ "$a" = default ] || exit 0; ' \
-             'if [ -n "$GD_URL" ]; then exec xdg-open "$GD_URL"; else exec "$GD_PY" -m game_deals; fi'
-    try:
-        subprocess.Popen(["sh", "-c", script, "sh", *cmd], env=env, start_new_session=True, cwd=ROOT,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as e:
-        print("game-deals: notify-send:", e, file=sys.stderr)
+    """Системное уведомление; клик открывает ссылку, где система это умеет."""
+    url = api.safe_url(url)
+    if sys.platform == "win32":
+        _send_windows(title, body, url, image)
+    elif sys.platform == "darwin":
+        _send_mac(title, body, url, image)
+    else:
+        _send_linux(title, body, url, image)
+
+
+def _more(names, n):
+    return _("{names} и ещё {n}").format(names=names, n=n)
 
 
 def announce_free(items):
@@ -119,13 +202,15 @@ def announce_free(items):
         return
     if len(items) > MAX_SINGLE:
         names = ", ".join(i["title"] for i in items[:3])
-        send(f"Новые раздачи: {len(items)}", f"{names} и ещё {len(items) - 3}")
+        send(_("Новые раздачи: {n}").format(n=len(items)), _more(names, len(items) - 3))
         return
     for i in items:
         bits = [api.when(i)]
         if i.get("worth"):
-            bits.append(f"было {i['worth']}")
-        send(f"Бесплатно в {i['store'] or 'магазине'}: {i['title']}", " · ".join(bits), i.get("url"), i.get("image"))
+            bits.append(_("было {worth}").format(worth=i["worth"]))
+        title = (_("Бесплатно в {store}: {title}").format(store=i["store"], title=i["title"]) if i["store"]
+                 else _("Бесплатно: {title}").format(title=i["title"]))
+        send(title, " · ".join(bits), i.get("url"), i.get("image"))
 
 
 def sale_text(prices, rates, base):
@@ -141,7 +226,7 @@ def sale_text(prices, rates, base):
             parts.append(f"{api.REGION[best][3]} ≈ {api.money(v, base)}")
     end = api.discount_end(p)
     if end:
-        parts.append("до " + api.short_date(end))
+        parts.append(_("до {date}").format(date=api.short_date(end)))
     return " · ".join(parts)
 
 
@@ -150,7 +235,7 @@ def announce_sales(sales, prices, rates, base):
         return
     if len(sales) > MAX_SINGLE:
         names = ", ".join(f"{w['name']} −{d}%" for w, d in sales[:3])
-        send(f"Скидки в вишлисте: {len(sales)}", f"{names} и ещё {len(sales) - 3}")
+        send(_("Скидки в вишлисте: {n}").format(n=len(sales)), _more(names, len(sales) - 3))
         return
     for w, d in sales:
         send(f"−{d}%: {w['name']}", sale_text(prices.get(str(w["id"])), rates, base),
@@ -159,25 +244,28 @@ def announce_sales(sales, prices, rates, base):
 
 # ---------------- фоновая проверка ----------------
 
-def _window_running():
-    """Окно открыто — оно само проверяет и сообщает, фону делать нечего."""
-    try:
-        r = subprocess.run(["busctl", "--user", "status", APP_ID], capture_output=True, timeout=5)
-        return r.returncode == 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+def _retry(fn):
+    """Сразу после входа в систему сети может ещё не быть: пробуем ещё пару раз."""
+    for attempt in range(3):
+        try:
+            return fn()
+        except requests.ConnectionError:
+            if attempt == 2:
+                raise
+            time.sleep(30)
 
 
 def check():
-    if _window_running():
-        return 0
+    if background.window_running():
+        return 0      # окно открыто — оно само проверяет и сообщает
     store = Store()
+    i18n.init(store.get("lang"))
     now = time.time()
     errors = 0
 
     if store.get("notifyFree"):
         try:
-            r = api.fetch_giveaways()
+            r = _retry(api.fetch_giveaways)
             c = store.cache.get("free", {})
             store.cache["free"] = {"current": r["current"],
                                    "upcoming": r["upcoming"] if r["upcoming"] is not None else c.get("upcoming", []),
@@ -185,14 +273,14 @@ def check():
             store.save_cache()
             announce_free(new_free(store, r["current"]))
         except Exception as e:
-            print("game-deals: раздачи:", e, file=sys.stderr)
+            print("game-deals: giveaways:", e, file=sys.stderr)
             errors += 1
 
     c = store.cache.get("steam", {})
     stale = now - c.get("updatedAt", 0) > store.get("refreshHours") * 3600
     if store.get("notifySales") and store.get("accounts") and stale:
         try:
-            rt = api.rates()
+            rt = _retry(api.rates)
             wishes = api.wishlists(store.get("accounts"))
             recent = c.get("recent", [])
             games, prices = api.fetch_prices([g["id"] for g in recent] + [w["id"] for w in wishes])

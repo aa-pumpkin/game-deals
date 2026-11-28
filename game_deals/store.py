@@ -1,15 +1,34 @@
-"""Настройки и кэш в JSON: ~/.config/game-deals/settings.json, ~/.cache/game-deals/cache.json."""
+"""Настройки и кэш в JSON.
+
+Linux: ~/.config/game-deals, ~/.cache/game-deals
+Windows: %APPDATA%\\GameDeals, %LOCALAPPDATA%\\GameDeals\\Cache
+macOS: ~/Library/Application Support/GameDeals, ~/Library/Caches/GameDeals
+"""
 
 import json
 import os
+import sys
 from pathlib import Path
 
-CONFIG = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "game-deals"
-CACHE = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache")) / "game-deals"
+
+def _dirs():
+    home = Path.home()
+    if sys.platform == "win32":
+        roaming = Path(os.environ.get("APPDATA") or home / "AppData/Roaming")
+        local = Path(os.environ.get("LOCALAPPDATA") or home / "AppData/Local")
+        return roaming / "GameDeals", local / "GameDeals" / "Cache"
+    if sys.platform == "darwin":
+        return home / "Library/Application Support/GameDeals", home / "Library/Caches/GameDeals"
+    return (Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config") / "game-deals",
+            Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") / "game-deals")
+
+
+CONFIG, CACHE = _dirs()
 SETTINGS_FILE = CONFIG / "settings.json"
 CACHE_FILE = CACHE / "cache.json"
 
 DEFAULTS = {
+    "lang": "auto",         # auto | ru | en
     "accounts": [],
     "base": "DE",
     "refreshHours": 3,
@@ -32,7 +51,7 @@ DEFAULTS = {
 
 def read_json(path, fallback):
     try:
-        return json.loads(path.read_text())
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return fallback
 
@@ -40,7 +59,7 @@ def read_json(path, fallback):
 def write_json(path, data):
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False))
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     tmp.replace(path)
 
 
